@@ -2,9 +2,10 @@
 import sys,os,tempfile,copy,re
 from pathlib import Path
 from unittest import mock
+from types import SimpleNamespace
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolve().parent)]
 import cfrp_router_cam as cam
-from test_outer_support import rect
+from test_outer_support import EnclosedPartTests, rect
 with tempfile.TemporaryDirectory() as tmp:
  os.environ['CFRP_CAM_LANGUAGE']='en'
  with mock.patch.object(cam.App,'executable_dir',return_value=tmp),mock.patch.object(cam.App,'appdata_settings_path',return_value=str(Path(tmp)/'fallback.json')):
@@ -23,6 +24,24 @@ with tempfile.TemporaryDirectory() as tmp:
    assert re.findall(r'\(Contour \d+: .*?layer=([^,]+)',app.gcode)==['GUEST','U']
    assert id(host) in app.support_risk_ids and id(guest) in app.support_risk_ids
    assert app.config()['outer_safe_strategy'] is True
+
+   fixture=EnclosedPartTests()
+   fixture.setUp()
+   filler=[rect(2,i*2+1,1.,.8,f"filler-{i}") for i in range(36)]
+   for i,c in enumerate(filler):
+    c.role=c.forced_role="inner"; c.cut_order=i+1
+   app.contours=fixture.contours+filler
+   app.redraw();app.update()
+   tree=app.order_tree
+   assert [row for row in tree.get_children() if row in ("c0","c1","c2","c3")]==["c3","c2","c1","c0"]
+   tree.yview_moveto(0);app.update()
+   assert not tree.bbox("c1"), tree.bbox("c1")
+   x,y=app.transform((45,15))
+   event=SimpleNamespace(x=x,y=y,state=0,widget=app.canvas)
+   app.canvas_press(event);app.canvas_left_release(event);app.update()
+   assert app.selected is fixture.opening
+   assert tree.focus()=="c1" and tree.selection()==("c1",)
+   assert tree.bbox("c1"), "canvas selection did not reveal the corresponding order row"
   finally:app.destroy()
 print('OUTER_SUPPORT_GUI_OK')
 

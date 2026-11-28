@@ -73,4 +73,52 @@ class OuterSupportTests(unittest.TestCase):
  def test_inputs_preserved(self):
   c=rect(70,30,20,40,'R');c.start_s=12;c.tabs=[10.,50.];before=copy.deepcopy(c)
   cam.generate_gcode([c],settings());self.assertEqual(c,before)
+
+class EnclosedPartTests(unittest.TestCase):
+    def setUp(self):
+        self.plate=rect(5,5,85,85,"PLATE")
+        self.opening=rect(15,15,60,60,"OPENING")
+        self.opening.role=self.opening.forced_role="inner"
+        self.insert=rect(25,25,30,30,"INSERT")
+        self.hole=rect(35,35,6,6,"HOLE")
+        self.hole.role=self.hole.forced_role="inner"
+        self.contours=[self.plate,self.opening,self.insert,self.hole]
+        for c in self.contours:
+            c.layer=c.object_name
+
+    def test_inner_through_opening_follows_the_nested_part(self):
+        self.opening.cut_order=1
+        self.plate.outer_cut_order=1
+        for safe in (False,True):
+            with self.subTest(outer_safe_strategy=safe):
+                config=settings(outer_safe_strategy=safe)
+                expected=["HOLE","INSERT","OPENING","PLATE"]
+                self.assertEqual([c.layer for c in cam.planned_contours(self.contours,config)],expected)
+                code=cam.generate_gcode(self.contours,config)
+                self.assertEqual(re.findall(r"^\(Contour .*?layer=([A-Z]+)",code,re.M),expected)
+
+    def test_shallow_opening_does_not_wait_for_nested_part(self):
+        self.opening.target_depth=1.
+        self.opening.cut_order=1
+        seq=cam.planned_contours(self.contours,settings(depth_first_order=True))
+        self.assertIs(seq[0],self.opening)
+
+    def test_nested_onion_finish_precedes_opening_through_cut(self):
+        code=cam.generate_gcode(self.contours,settings(onion_skin_enabled=True,onion_skin=.5))
+        timeline=re.findall(r"^\((Contour|Finish contour) .*?layer=([A-Z]+)",code,re.M)
+        self.assertLess(timeline.index(("Finish contour","INSERT")),timeline.index(("Contour","OPENING")))
+        self.assertLess(timeline.index(("Contour","OPENING")),timeline.index(("Finish contour","PLATE")))
+
+    def test_split_keeps_the_opening_supported_until_nested_finish(self):
+        jobs=cam.machining_jobs(self.contours,settings(onion_split=True,onion_split_percent=25.))
+        rough,finish=[cam.generate_gcode(self.contours,config) for _,config in jobs]
+        opening=re.search(r"^\(Contour [^\n]*?layer=OPENING,[^\n]*\n.*?(?=^\(Contour |\Z)",rough,re.M|re.S)[0]
+        self.assertIn("onion_skin=yes",opening)
+        self.assertIn("rough - axial remain",opening)
+        self.assertIn("G1 Z-1.5",opening)
+        self.assertNotIn("G1 Z-2.2",opening)
+        timeline=re.findall(r"^\(Finish contour .*?layer=([A-Z]+)",finish,re.M)
+        self.assertLess(timeline.index("INSERT"),timeline.index("OPENING"))
+        self.assertLess(timeline.index("OPENING"),timeline.index("PLATE"))
+
 if __name__=='__main__':unittest.main()

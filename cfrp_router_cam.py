@@ -2664,11 +2664,63 @@ def support_outer_sequence(ordered, cfg):
     return prefix+result,[(a,b,"enclosure") for a,b in pairs]+[(c,c,"cycle") for c in cycles]
 
 
+def contour_containment_dependencies(ordered: Sequence[Contour], stock: float) -> Dict[int, set]:
+    """A closed through cut must wait until the geometry it encloses is machined."""
+    if not any(c.closed and c.role=="outer" and c.operation=="profile" for c in ordered):
+        return {}
+    from shapely.geometry import LineString, Polygon
+    from shapely.strtree import STRtree
+
+    shapes=[Polygon(c.points).buffer(0) if c.closed and len(c.points)>=3
+            else LineString(c.points) for c in ordered]
+    index=STRtree(shapes)
+    dependencies={}
+    for i,(c,boundary) in enumerate(zip(ordered,shapes)):
+        if not c.closed or len(c.points)<3 or c.operation!="profile" or boundary.is_empty:
+            continue
+        if c.target_depth is not None and c.target_depth<stock-EPS:
+            continue
+        inside={id(ordered[j]) for j in index.query(boundary,predicate="contains_properly") if i!=j}
+        if inside:
+            dependencies[id(c)]=inside
+    return dependencies
+
+
+def containment_order(ordered: Sequence[Contour], dependencies: Dict[int, set]) -> List[Contour]:
+    """Keep the existing priority among operations whose prerequisites are done."""
+    if not dependencies:
+        return list(ordered)
+    from heapq import heapify, heappop, heappush
+
+    remaining=[len(dependencies.get(id(c),())) for c in ordered]
+    after={}
+    for i,c in enumerate(ordered):
+        for child in dependencies.get(id(c),()):
+            after.setdefault(child,[]).append(i)
+    ready=[i for i,count in enumerate(remaining) if not count]
+    heapify(ready)
+    result=[]
+    while ready:
+        i=heappop(ready)
+        c=ordered[i]
+        result.append(c)
+        for next_index in after.get(id(c),()):
+            remaining[next_index]-=1
+            if not remaining[next_index]:
+                heappush(ready,next_index)
+    return result
+
+
 def planned_contours(contours,cfg,start_point=(0.,0.)):
     ordered=ordered_contours(contours,bool(cfg.get("rapid_optimize",True)),start_point,
                              cfg.get("outer_order_mode","nearest"),ordering_sheet_center(cfg),
                              bool(cfg.get("depth_first_order",False)))
-    return support_outer_sequence(ordered,cfg)[0] if cfg.get("outer_safe_strategy",False) else ordered
+    if cfg.get("outer_safe_strategy",False):
+        ordered=support_outer_sequence(ordered,cfg)[0]
+    if cfg.get("_machining_stage")=="finish":
+        ordered.sort(key=lambda c:c.role=="outer")
+    dependencies=contour_containment_dependencies(ordered,float(cfg.get("stock",0.0)))
+    return containment_order(ordered,dependencies)
 
 
 def support_disconnect_warnings(sequence,cfg):
@@ -3139,9 +3191,9 @@ def wall_finish_for(c:Contour,target:float,stock:float,cfg:dict)->bool:
 
 
 def onion_skin_for(c:Contour,target:float,stock:float,cfg:dict)->bool:
-    # Onion skin only supports the outer profile.  Inner holes have no loose
-    # workpiece to retain and are cut directly to their requested depth.
-    return bool(cfg.get("onion_skin_enabled") and c.closed and c.role=="outer" and target>=stock-EPS)
+    # In a split job, a through opening may also support nested parts.
+    return bool(cfg.get("onion_skin_enabled") and c.closed and target>=stock-EPS and
+                (c.role=="outer" or id(c) in cfg.get("_split_inner_release_ids",())))
 
 
 def staged_finish_for(c:Contour,target:float,stock:float,cfg:dict)->bool:
@@ -3216,6 +3268,12 @@ def machining_jobs(contours:Sequence[Contour],cfg:dict)->List[Tuple[str,dict]]:
     active=stage_contours(contours,cfg)
     if not any(onion_skin_for(c,c.target_depth if c.target_depth is not None else cfg["stock"]+cfg["extra"],cfg["stock"],cfg) for c in active):
         raise ValueError("분리 가공에는 어니언스킨을 남길 관통 외곽이 필요합니다.")
+    # The rough file must also leave a skin on any inner opening holding a
+    # nested part. Its final release belongs in the finish file, after the part.
+    dependencies=contour_containment_dependencies(active,cfg["stock"])
+    outer_ids={id(c) for c in active if c.role=="outer" and c.closed and c.operation=="profile"}
+    cfg["_split_inner_release_ids"]={id(c) for c in active if c.role=="inner"
+                                      and dependencies.get(id(c),set()) & outer_ids}
     origin=work_origin_for_contours(active,cfg)
     rough=dict(cfg,_machining_stage="rough",_xy_origin_override=origin,
                _job_label="ROUGH",_job_note="Run ROUGH first. Keep the workpiece fixed and preserve XY zero.")
@@ -3804,7 +3862,6 @@ def generate_gcode(contours: List[Contour], cfg: dict,
     origin_x,origin_y=(float(override[0]),float(override[1])) if override is not None else work_origin_for_contours(active,cfg)
     rapid_optimize=bool(cfg.get("rapid_optimize",True))
     ordered=planned_contours(active,cfg,(origin_x,origin_y))
-    if stage=="finish":ordered=sorted(ordered,key=lambda c:c.role=="outer")
     if cfg.get("outer_safe_strategy"):cfg["_outer_context"]=active
     change_indices,wear_plan,tool_loads=tool_replacement_plan(ordered,cfg,stock,extra)
     pocket_errors=pocket_job_issues(contours,cfg,{id(c):d for c,(d,_) in zip(ordered,wear_plan)})
@@ -3936,6 +3993,10 @@ def generate_gcode(contours: List[Contour], cfg: dict,
         out.append(f"(BALANCED TOOL LOADS M: {', '.join(fmt(v) for v in tool_loads)})")
         out.append(f"(MID JOB TOOL CHANGES: {len(change_indices)})")
     finish_tasks=[]
+    complete_before_enclosure=set()
+    if cfg.get("wall_finish") or cfg.get("onion_skin_enabled"):
+        dependencies=contour_containment_dependencies(ordered,stock)
+        complete_before_enclosure={child for children in dependencies.values() for child in children}
     if any(staged_finish_for(c,min(max(c.target_depth if c.target_depth is not None else stock+extra,.01),stock+extra),stock,cfg) for c in ordered):
         out.append("(Stage 1: complete internal features before outer-profile cutting)")
     for (ci,target,pts,removed_count,effective_d),c in zip(prepared_routes,ordered):
@@ -4008,9 +4069,11 @@ def generate_gcode(contours: List[Contour], cfg: dict,
                            f"rough - axial remain {fmt(max(0.0,target-rough_target))} mm, radial remain {fmt(actual_allowance)} mm")
             if stage=="rough":continue
             finish_task=(ci,c,pts,target,tabs,order_note,object_note,removed_count,actual_allowance,wall_finish,use_onion,effective_d)
-            # Completing each internal wall now preserves the safe holes-first
-            # order.  Only outer finishing/onion cleanup is deferred.
-            if c.role=="inner" or (stage=="finish" and cfg.get("tool_change_enabled")):emit_finish_task(finish_task)
+            # Complete enclosed parts before their enclosing through cut.
+            # Other outer finishing retains its existing deferred phase.
+            if (c.role=="inner" or id(c) in complete_before_enclosure or
+                    (stage=="finish" and cfg.get("tool_change_enabled"))):
+                emit_finish_task(finish_task)
             else:finish_tasks.append(finish_task)
         else:
             depths=[machine_z(target*i/passes) for i in range(1,passes+1)]
@@ -4040,7 +4103,6 @@ def machining_report(contours: List[Contour], cfg: dict,
     override=cfg.get("_xy_origin_override")
     origin=(float(override[0]),float(override[1])) if override is not None else work_origin_for_contours(active,cfg)
     ordered=planned_contours(active,cfg,origin)
-    if cfg.get("_machining_stage")=="finish":ordered=sorted(ordered,key=lambda c:c.role=="outer")
     if cfg.get("outer_safe_strategy"):cfg["_outer_context"]=active
     _,plan,_=tool_replacement_plan(ordered,cfg,stock,cfg["extra"])
     for report_index,(_,metrics) in enumerate(plan,1):
@@ -6546,12 +6608,15 @@ class App(tk.Tk):
 
     def preview_support_order(self,ordered):
         try:
-            cfg={k:self.vars[k].get() for k in ('sheet_w','sheet_h','stock')}
+            cfg={k:self.vars[k].get() for k in ('sheet_w','sheet_h','stock','outer_safe_strategy')}
             sheet_center_from_config(cfg)
         except (ValueError,tk.TclError):return ordered
-        key=(tuple((id(c),c.role,c.operation,c.target_depth,tuple(c.points)) for c in ordered),cfg['sheet_w'],cfg['sheet_h'],cfg['stock'])
+        key=(tuple((id(c),c.role,c.operation,c.target_depth,tuple(c.points)) for c in ordered),cfg['sheet_w'],cfg['sheet_h'],cfg['stock'],cfg['outer_safe_strategy'])
         if getattr(self,'support_order_cache_key',None)!=key:
-            self.support_order_cache=support_outer_sequence(ordered,cfg)[0]
+            if cfg["outer_safe_strategy"]:
+                ordered=support_outer_sequence(ordered,cfg)[0]
+            dependencies=contour_containment_dependencies(ordered,cfg["stock"])
+            self.support_order_cache=containment_order(ordered,dependencies)
             self.support_order_cache_key=key
         return self.support_order_cache
 
@@ -8266,7 +8331,7 @@ class App(tk.Tk):
         prefix=f"{count}개 선택 | " if count>1 else ""
         self.selection_label.set(f"{prefix}Layer {c.layer} | {c.role} ({source}) | 길이 {c.length:.1f} mm")
 
-    def sync_order_tree_selection(self):
+    def sync_order_tree_selection(self, reveal=False):
         if not hasattr(self,"order_tree"):return
         children=self.order_tree.get_children();top=self.order_tree.yview()[0] if children else 0.0
         self.syncing_tree_selection=True
@@ -8277,20 +8342,24 @@ class App(tk.Tk):
             for c in self.selected_contours:
                 index=index_by_id.get(id(c));iid=f"c{index}" if index is not None else ""
                 if iid and self.order_tree.exists(iid):self.order_tree.selection_add(iid)
+            primary_iid=""
             if self.selected is not None:
                 index=index_by_id.get(id(self.selected));iid=f"c{index}" if index is not None else ""
-                if iid and self.order_tree.exists(iid):self.order_tree.focus(iid)
+                if iid and self.order_tree.exists(iid):
+                    primary_iid=iid
+                    self.order_tree.focus(iid)
             if children:self.order_tree.yview_moveto(top)
+            if reveal and primary_iid:self.order_tree.see(primary_iid)
         finally:self.syncing_tree_selection=False
 
-    def set_contour_selection(self,contours:Sequence[Contour],primary:Optional[Contour]=None,sync_tree=True):
+    def set_contour_selection(self,contours:Sequence[Contour],primary:Optional[Contour]=None,sync_tree=True,reveal=False):
         valid_ids={id(c) for c in self.contours};seen=set();chosen=[]
         for c in contours:
             if id(c) in valid_ids and id(c) not in seen:chosen.append(c);seen.add(id(c))
         self.selected_contours=chosen
         self.selected=primary if primary is not None and any(primary is c for c in chosen) else (chosen[0] if chosen else None)
         self.update_selection_fields()
-        if sync_tree:self.sync_order_tree_selection()
+        if sync_tree:self.sync_order_tree_selection(reveal=reveal)
 
     def refresh_order_tree(self):
         if not hasattr(self,"order_tree"): return
@@ -8307,7 +8376,7 @@ class App(tk.Tk):
         outer_mode,center=self.preview_outer_order_settings()
         active_order=ordered_contours(self.contours,bool(self.vars["rapid_optimize"].get()),outer_order=outer_mode,
                                       sheet_center=center,depth_first=self.vars["depth_first_order"].get())
-        if self.vars["outer_safe_strategy"].get():active_order=self.preview_support_order(active_order)
+        active_order=self.preview_support_order(active_order)
         actual={id(c):i for i,c in enumerate(active_order,1)}
         display=active_order+[c for c in self.contours if not c.enabled]
         if self.tree_sort_col:
@@ -8900,7 +8969,7 @@ class App(tk.Tk):
                 # collision checks and full toolpath planning wait for Generate.
                 ordered=ordered_contours(self.contours,rapid,outer_order=outer_mode,
                                          sheet_center=center,depth_first=depth_first)
-                if self.vars["outer_safe_strategy"].get():ordered=self.preview_support_order(ordered)
+                ordered=self.preview_support_order(ordered)
                 self.preview_order_cache=ordered
                 self.preview_order_cache_key=(tuple((id(c),c.enabled,c.cut_order,c.outer_cut_order,
                     round(c.start_s,6),c.points[0] if c.points else None) for c in self.contours),
@@ -9029,7 +9098,7 @@ class App(tk.Tk):
             else:
                 additive=bool(event.state & (0x0001|0x0004))
                 chosen=(self.selected_contours+[best[1]]) if additive else [best[1]]
-                self.set_contour_selection(chosen,best[1]);self.redraw(refresh_tree=False)
+                self.set_contour_selection(chosen,best[1],reveal=True);self.redraw(refresh_tree=False)
         elif not (self.start_mode or self.join_mode or self.manual_mode):
             self.set_contour_selection([]);self.redraw(refresh_tree=False)
 
@@ -9066,9 +9135,16 @@ class App(tk.Tk):
                     elif reason=="cycle":warnings.append(f"순서만으로 해결 불가: {part_label(a)} — 배치/고정 확인")
                     else:warnings.append(f"지지 상실 가능: {part_label(b)} 절단 후 {part_label(a)} — 탭/클램프 고정 확인")
                 if relations:warnings.append("빨간 윤곽이 점검 대상입니다. 연결 검사는 2D 관통 경로 기준이며 탭/클램프의 고정력은 미평가입니다.")
-            first_outer=next((i for i,c in enumerate(sequence) if c.closed and c.role=="outer"),None)
-            if first_outer is not None and any(c.role=="inner" for c in sequence[first_outer+1:]):
-                warnings.append("수동 순번 때문에 외곽이 일부 내부 형상보다 먼저 가공됩니다. 부품 고정을 확인하세요.")
+            if any(c.cut_order is not None and c.role=="outer" for c in active):
+                # Inspect the original manual order so an intentional nested
+                # cut is not reported as a manual-order conflict.
+                manual_sequence=ordered_contours(active,cfg.get("rapid_optimize",True),
+                                                 outer_order=cfg.get("outer_order_mode","nearest"),
+                                                 sheet_center=ordering_sheet_center(cfg),
+                                                 depth_first=cfg.get("depth_first_order",False))
+                first_outer=next((i for i,c in enumerate(manual_sequence) if c.closed and c.role=="outer"),None)
+                if first_outer is not None and any(c.role=="inner" for c in manual_sequence[first_outer+1:]):
+                    warnings.append("수동 순번 때문에 외곽이 일부 내부 형상보다 먼저 가공됩니다. 부품 고정을 확인하세요.")
             manual_orders:Dict[Tuple[int,int],List[int]]={}
             for c in active:
                 if c.cut_order is None:continue
@@ -9113,7 +9189,6 @@ class App(tk.Tk):
                     staged=stage_contours(active,job_cfg)
                     origin=job_cfg.get("_xy_origin_override") or work_origin_for_contours(staged,job_cfg)
                     ordered=planned_contours(staged,job_cfg,origin)
-                    if job_cfg.get("_machining_stage")=="finish":ordered=sorted(ordered,key=lambda c:c.role=="outer")
                     cuts,_,loads=tool_replacement_plan(ordered,job_cfg,job_cfg["stock"],job_cfg["extra"])
                     distance_jobs.extend((f"{label} TOOL {i}",load) for i,load in enumerate(loads,1))
                     warnings.append(f"{label}: 공구 {len(loads)}개 / 중간 교체 {len(cuts)}회 / 거리(m) "+", ".join(f"{v:.3f}" for v in loads))
