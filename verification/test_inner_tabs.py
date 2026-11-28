@@ -33,4 +33,22 @@ class InnerTabs(unittest.TestCase):
  def test_manual_tabs_retained(self):
   c=self.box(30,4);c.tabs=[15.];s=self.settings(stock=2.,tab_remain=.3,lead=0.,tool_change_enabled=False)
   self.assertIn('tabs=1',cam.generate_gcode([c],s))
+ def test_adaptive_count_keeps_thin_web_filter(self):
+  s=self.settings(inner_tab_spacing=100.,inner_tab_flat=3.)
+  for width,height,count in ((20,20,2),(40,30,3),(55,55,4),(100,100,6),(80,4,0)):
+   c=self.box(width,height)
+   with self.subTest(width=width,height=height):
+    self.assertEqual(len(cam.safe_auto_tabs(c,[c],s)),count)
+ def test_inner_tabs_and_outer_onion_skin(self):
+  inner=self.box()
+  outer=cam.Contour([(-25,-25),(45,-25),(45,45),(-25,45)],role='outer',forced_role='outer')
+  s=self.settings(stock=2.,tab_remain=.5,full_depth=True,lead=0.,onion_skin_enabled=True,onion_skin=.5,
+                  tool_change_enabled=False,inner_tab_flat=3.,inner_tab_spacing=100.)
+  s.update(tab_flat=6.,tab_ramp=0.)
+  code=cam.generate_gcode([inner,outer],s)
+  self.assertRegex(code,r'\(Contour 1: inner,[^\n]+tabs=2,[^\n]+onion_skin=no')
+  self.assertRegex(code,r'\(Contour 2: outer,[^\n]+tabs=3,[^\n]+onion_skin=yes')
+  self.assertIn('(INNER_TAB_LENGTH_MM: 3)',code)
+  self.assertIn('(TAB_LENGTH_MM: 6)',code)
+  self.assertIn('(Finish contour 2:',code)
 if __name__=='__main__':unittest.main()

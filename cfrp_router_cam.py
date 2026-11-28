@@ -70,12 +70,14 @@ PROFILE_VAR_KEYS = {
               "passes", "arc_fit_enabled", "preflight_enabled", "preflight_z", "preflight_feed",
               "pocket_stay_down", "step_pockets", "pocket_stepover", "pocket_stepdown", "pocket_finish",
               "tool_wear_enabled", "tool_wear_loss_per_10m", "tool_wear_min_d", "tab_count", "inner_tabs_enabled", "inner_tab_count",
-              "tab_flat", "tab_remain", "tab_ramp", "tab_shape", "z_origin", "climb", "full_depth",
+              "tab_flat", "inner_tab_flat", "inner_tab_spacing", "tab_remain", "tab_ramp", "tab_shape", "z_origin", "climb", "full_depth",
               "rapid_optimize", "depth_first_order", "outer_order_mode", "outer_safe_strategy", "m8_enabled", "wall_finish",
               "onion_skin_enabled", "onion_split", "onion_split_percent", "finish_scope", "onion_skin",
               "finish_allowance", "finish_feed_pct", "tool_change_enabled", "tool_change_limit_m",
               "tool_distance_warning_enabled"),
 }
+# Keep added setup options outside the old, strictly validated job vars.
+JOB_EXTRA_VARS = {"tool_distance_warning_enabled": True, "inner_tab_flat": 0.0, "inner_tab_spacing": 0.0}
 PROFILE_CODE_ATTRS = ("start_text", "end_text", "onion_start_text", "onion_end_text")
 SETTINGS_APPDATA_DIR = "CFRP_Router_CAM"
 UPDATE_MANIFEST_URL = "https://raw.githubusercontent.com/wofidkr57-jpg/CFRP-Router-CAM/main/latest.json"
@@ -126,6 +128,8 @@ _UI_EN_EXACT = {
     "중간 공구 교체": "Mid-job tool replacement",
     "가공거리 균등 분할 교체 사용": "Balance cutting distance between tools",
     "예상 절삭거리 경고 및 생성 확인": "Warn and confirm based on estimated cutting distance",
+    "내부 탭 길이 (mm, 0=공통)": "Inner tab length (mm, 0 = shared)",
+    "내부 탭 1개 추가할 둘레 (mm, 0=고정)": "Inner perimeter per extra tab (mm, 0 = fixed)",
     "공구당 최대 가공거리 (m)": "Maximum cutting distance per tool (m)",
     "중간 교체 매크로": "Replacement macro",
     "프로빙 후 복귀 높이 (기계 Z)": "Return height after probing (machine Z)",
@@ -3096,6 +3100,11 @@ def tabs_allowed(c: Contour, cfg: dict) -> bool:
              (c.role == "inner" and cfg.get("inner_tabs_enabled", False))))
 
 
+def tab_flat_length(c: Contour, cfg: dict) -> float:
+    inner_flat = cfg.get("inner_tab_flat", 0.0) if c.role == "inner" else 0.0
+    return float(inner_flat or cfg["tab_flat"])
+
+
 def safe_auto_tabs(c: Contour, contours: Sequence[Contour], cfg: dict) -> List[float]:
     """Conservative local web check on nominal boundaries, including cutter width.
 
@@ -3107,17 +3116,29 @@ def safe_auto_tabs(c: Contour, contours: Sequence[Contour], cfg: dict) -> List[f
     if not tabs_allowed(c, cfg): return []
     count = int(cfg.get("inner_tab_count", 2) if c.role == "inner" else cfg.get("tab_count", 0))
     if count <= 0: return []
-    flat, ramp = float(cfg["tab_flat"]), float(cfg["tab_ramp"])
+    flat, ramp = tab_flat_length(c, cfg), float(cfg["tab_ramp"])
     span = flat / 2 + ramp
     clearance = 2.0 + float(cfg["tool_d"]) + max(abs(float(cfg.get("inner_size_adjust",0))), abs(float(cfg.get("outer_size_adjust",0))))
     ring = LineString(c.points + [c.points[0]])
     total = ring.length
     local = clearance + span + 0.01
     if total <= 2 * local: return []
+    spacing = float(cfg.get("inner_tab_spacing", 0.0)) if c.role == "inner" else 0.0
+    if spacing > 0:
+        envelope = ring.minimum_rotated_rectangle
+        if envelope.geom_type != "Polygon": return []
+        corners = list(envelope.exterior.coords)
+        if min(dist(a,b) for a,b in zip(corners,corners[1:])) <= clearance + EPS: return []
+        # Never request more tabs than fit around the ring with a cut gap.
+        limit = int(total / (2 * span + 0.5))
+        count = min(count + int(min(total / spacing, limit)), limit)
     others = [LineString(o.points + [o.points[0]]) for o in contours
               if o is not c and o.enabled and o.closed and len(o.points) >= 3]
     neighboring = unary_union(others) if others else None
     candidates = auto_tabs(c, max(count * 4, 16), flat, ramp)
+    if spacing > 0:
+        samples = max(count * 8, 100)
+        candidates = sorted(set(candidates + [total * (i + .5) / samples for i in range(samples)]))
     accepted = []
     for center in candidates:
         valid = True
@@ -3139,6 +3160,8 @@ def safe_auto_tabs(c: Contour, contours: Sequence[Contour], cfg: dict) -> List[f
         return min(gap,total-gap)
     preferred=auto_tabs(c,count,flat,ramp)
     seed=min(accepted,key=lambda v:min(separation(v,p) for p in preferred))
+    if spacing > 0 and count > 1 and max(separation(seed,p) for p in accepted) < 2*span+0.5:
+        seed=max(accepted,key=lambda v:max(separation(v,p) for p in accepted))
     selected=[seed]
     remaining=[v for v in accepted if separation(v,seed)>EPS]
     while remaining and len(selected)<count:
@@ -3803,6 +3826,8 @@ def gcode_settings_header(cfg:dict,active:Sequence[Contour],origin:Point,
         f"(OUTER_SAFE_STRATEGY: {bool(cfg.get('outer_safe_strategy',False))}; CENTRE/ENCLOSED FIRST; OUTWARD START/END)",
         f"(TAB_COUNT_PER_OUTER: {int(cfg.get('tab_count',0))})",
         f"(INNER_TABS: {bool(cfg.get('inner_tabs_enabled',False))}; COUNT: {int(cfg.get('inner_tab_count',2))}; AUTO_MIN_WEB_MM: 2)",
+        *([f"(INNER_TAB_LENGTH_MM: {fmt(cfg['inner_tab_flat'])})"] if cfg.get("inner_tab_flat") else []),
+        *([f"(INNER_TAB_EXTRA_PERIMETER_MM: {fmt(cfg['inner_tab_spacing'])})"] if cfg.get("inner_tab_spacing") else []),
         f"(TAB_LENGTH_MM: {fmt(float(cfg.get('tab_flat',0.0)))})",
         f"(TAB_REMAINING_MM: {fmt(float(cfg.get('tab_remain',0.0)))})",
         f"(TAB_RAMP_MM: {fmt(float(cfg.get('tab_ramp',0.0)))})",
@@ -3958,7 +3983,7 @@ def generate_gcode(contours: List[Contour], cfg: dict,
         returning_from_change=False
         for pi,depth in enumerate(depths,1):
             active_tabs=list(tab_distances) if pi==len(depths) else []
-            tab_flat=0.0 if cfg.get("tab_shape")=="Triangle" else cfg["tab_flat"]
+            tab_flat=0.0 if cfg.get("tab_shape")=="Triangle" else tab_flat_length(c,cfg)
             tab_ramp=cfg["tab_ramp"]
             tab_z=machine_z(stock-cfg["tab_remain"])
             total=path_length(shifted,True) if c.closed else 0.0
@@ -6128,6 +6153,8 @@ class App(tk.Tk):
         for label,key,val,cls in (("탭 개수/외곽","tab_count",3,tk.IntVar),
                                   ("탭 개수/내부","inner_tab_count",2,tk.IntVar),
                                   ("마이크로탭 길이 (mm)","tab_flat",1.0,tk.DoubleVar),
+                                  ("내부 탭 길이 (mm, 0=공통)","inner_tab_flat",0.0,tk.DoubleVar),
+                                  ("내부 탭 1개 추가할 둘레 (mm, 0=고정)","inner_tab_spacing",0.0,tk.DoubleVar),
                                   ("탭 잔여두께 (mm)","tab_remain",0.20,tk.DoubleVar),
                                   ("탭 ramp (mm)","tab_ramp",0.35,tk.DoubleVar)):
             ttk.Label(controls,text=label).grid(row=r,column=0,sticky="w",pady=2)
@@ -6684,6 +6711,7 @@ class App(tk.Tk):
         if cfg["passes"] < 1:
             raise ValueError("패스 수는 1 이상이어야 합니다.")
         if (cfg["lead"] < 0 or cfg["tab_count"] < 0 or cfg.get("inner_tab_count",2) < 0 or cfg["tab_flat"] < 0 or
+                any(not math.isfinite(cfg[k]) or cfg[k] < 0 for k in ("inner_tab_flat","inner_tab_spacing")) or
                 cfg["tab_ramp"] < 0):
             raise ValueError("Lead, 탭 개수, 탭 길이와 ramp는 음수가 될 수 없습니다.")
         if cfg["extra"] < 0 or cfg["tab_remain"] < 0 or cfg["tab_remain"] >= cfg["stock"]:
@@ -6709,7 +6737,7 @@ class App(tk.Tk):
         machining_keys=("inner_size_adjust","outer_size_adjust","tool_d","tool_wear_enabled","tool_wear_loss_per_10m","tool_wear_min_d",
                         "rpm","feed","plunge","stock","extra","safe_z","safe_z_auto","approach_z","lead","passes",
                         "path_tolerance","arc_fit_enabled","pocket_stay_down","preflight_enabled","preflight_z","preflight_feed","pocket_stepover","pocket_stepdown","pocket_finish",
-                        "tab_count","inner_tabs_enabled","inner_tab_count","tab_flat","tab_remain","tab_ramp","z_origin","xy_origin","climb",
+                        "tab_count","inner_tabs_enabled","inner_tab_count","tab_flat","inner_tab_flat","inner_tab_spacing","tab_remain","tab_ramp","z_origin","xy_origin","climb",
                         "full_depth","rapid_optimize","outer_order_mode","outer_safe_strategy","depth_first_order","sheet_w","sheet_h","m8_enabled","wall_finish","onion_skin_enabled","finish_scope","onion_skin",
                         "finish_allowance","finish_feed_pct","tab_shape","auto_trim",
                         "machine_home_enabled","machine_park_x","machine_park_y","machine_park_z",
@@ -6755,7 +6783,7 @@ class App(tk.Tk):
             payload["vars"].setdefault("inner_tabs_enabled",False)
             payload["vars"].setdefault("inner_tab_count",2)
             payload["vars"].setdefault("outer_safe_strategy",True)
-            payload["vars"].setdefault("tool_distance_warning_enabled",True)
+            for key,value in JOB_EXTRA_VARS.items():payload["vars"].setdefault(key,value)
         if (not isinstance(payload,dict) or set(payload)!={"vars","codes"} or
                 not isinstance(payload["vars"],dict) or set(payload["vars"])!=set(PROFILE_VAR_KEYS[kind]) or
                 not isinstance(payload["codes"],dict) or set(payload["codes"])!=(set(PROFILE_CODE_ATTRS) if kind=="machine" else set())):
@@ -6794,6 +6822,12 @@ class App(tk.Tk):
         disabled=[name for name,entry in data["setup"].items()
                   if not entry["vars"].pop("tool_distance_warning_enabled",True)]
         if disabled:data["distance_warning_disabled_setups"]=disabled
+        inner_tabs={}
+        for name,entry in data["setup"].items():
+            values=entry["vars"]
+            pair=[values.pop("inner_tab_flat",0.0),values.pop("inner_tab_spacing",0.0)]
+            if any(pair):inner_tabs[name]=pair
+        if inner_tabs:data["inner_tab_settings"]=inner_tabs
         try:self.write_settings_file(path,data)
         except OSError:
             # Never leave a stale, existing portable library shadowing a new fallback.
@@ -6807,6 +6841,8 @@ class App(tk.Tk):
             if not isinstance(data,dict) or data.get("format")!="CFRP_CAM_PROFILES" or data.get("schema")!=1:
                 raise ValueError("지원하지 않는 프로파일 파일 형식입니다.")
             disabled=decode_job_value(data.get("distance_warning_disabled_setups",[]),List[str])
+            inner_tabs=data.get("inner_tab_settings",{})
+            if not isinstance(inner_tabs,dict):raise ValueError("내부 탭 설정이 올바르지 않습니다.")
             decoded={}
             for kind in self.profiles:
                 entries=data[kind]
@@ -6816,7 +6852,10 @@ class App(tk.Tk):
                     clean=self.profile_name(name)
                     if clean!=name or name.casefold() in seen:raise ValueError("프로파일 이름이 중복되거나 올바르지 않습니다.")
                     profile=self.validate_profile(kind,payload)
-                    if kind=="setup":profile["vars"]["tool_distance_warning_enabled"]=name not in disabled
+                    if kind=="setup":
+                        profile["vars"]["tool_distance_warning_enabled"]=name not in disabled
+                        flat,spacing=decode_job_value(inner_tabs.get(name,[0.0,0.0]),Tuple[float,float])
+                        profile["vars"].update(inner_tab_flat=flat,inner_tab_spacing=spacing)
                     decoded[kind][name]=profile;seen.add(name.casefold())
             self.profiles=decoded
         except FileNotFoundError:
@@ -7084,9 +7123,9 @@ class App(tk.Tk):
         state["part_objects"]=[asdict(p) for p in state["part_objects"]]
         state["nest_source"]=None if state["nest_source"] is None else [asdict(c) for c in state["nest_source"]]
         values={k:v.get() for k,v in self.vars.items()}
-        distance_warning=values.pop("tool_distance_warning_enabled")
+        extra={key:values.pop(key) for key in JOB_EXTRA_VARS}
         return {"format":"CFRP_CAM_JOB","schema":1,"app_version":APP_VERSION,"state":state,
-                "vars":values, "tool_distance_warning_enabled":distance_warning,
+                "vars":values, **extra,
                 "codes":{attr:getattr(self,attr).get("1.0","end-1c") for attr in
                          ("start_text","end_text","onion_start_text","onion_end_text")}}
 
@@ -7212,8 +7251,8 @@ class App(tk.Tk):
         data["vars"].setdefault("inner_tab_count",2)
         data["vars"].setdefault("outer_safe_strategy",True)
         outer_order_mode(data["vars"]["outer_order_mode"])
-        if set(data["vars"])!=(self.vars.keys()-{"tool_distance_warning_enabled"}):raise ValueError("작업 설정 항목이 현재 버전과 맞지 않습니다.")
-        decode_job_value(data.get("tool_distance_warning_enabled",True),bool)
+        if set(data["vars"])!=(self.vars.keys()-JOB_EXTRA_VARS.keys()):raise ValueError("작업 설정 항목이 현재 버전과 맞지 않습니다.")
+        for key,value in JOB_EXTRA_VARS.items():decode_job_value(data.get(key,value),type(value))
         for k,v in data["vars"].items():
             var=self.vars[k]
             kind=bool if isinstance(var,tk.BooleanVar) else int if isinstance(var,tk.IntVar) else float if isinstance(var,tk.DoubleVar) else str
@@ -7224,7 +7263,7 @@ class App(tk.Tk):
 
     def apply_job_values(self,data):
         for k,v in data["vars"].items():self.vars[k].set(localized_enum_value(v) if k in ("xy_origin","finish_scope","outer_order_mode") else v)
-        self.vars["tool_distance_warning_enabled"].set(data.get("tool_distance_warning_enabled",True))
+        for key,value in JOB_EXTRA_VARS.items():self.vars[key].set(data.get(key,value))
         for attr,text in data["codes"].items():
             widget=getattr(self,attr);widget.configure(state="normal");widget.delete("1.0","end");widget.insert("1.0",text)
         self.sync_onion_split()

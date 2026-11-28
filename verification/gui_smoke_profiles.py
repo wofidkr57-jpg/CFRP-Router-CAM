@@ -84,10 +84,14 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
             app.vars["safe_z_auto"].set(False);app.vars["safe_z"].set(15)
             app.vars["finish_scope"].set("Outer only")
             app.vars["tool_distance_warning_enabled"].set(False)
+            app.vars["inner_tab_flat"].set(3.)
+            app.vars["inner_tab_spacing"].set(100.)
             save_as(app,"setup","2T carbon")
             thin=app.capture_profile("setup")
             library=json.loads((root/"profiles.json").read_text(encoding="utf-8"))
             assert library["distance_warning_disabled_setups"]==["2T carbon"]
+            assert library["inner_tab_settings"]=={"2T carbon":[3.,100.]}
+            assert "inner_tab_spacing" not in library["setup"]["2T carbon"]["vars"]
             assert "tool_distance_warning_enabled" not in library["setup"]["2T carbon"]["vars"]
             app.load_profiles()
             app.example()
@@ -142,6 +146,7 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
                 assert app.save_job()
             saved=app.job_snapshot()
             assert json.loads(saved)["tool_distance_warning_enabled"] is False
+            assert json.loads(saved)["inner_tab_spacing"]==100.
             assert "tool_distance_warning_enabled" not in json.loads(saved)["vars"]
             app.vars["feed"].set(650);assert app.save_profile("setup")
             select(app,"machine","기존 기계")
