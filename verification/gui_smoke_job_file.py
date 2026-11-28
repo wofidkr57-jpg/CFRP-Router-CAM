@@ -41,12 +41,14 @@ with tempfile.TemporaryDirectory() as tmp:
                 for v in obj:strip_provenance(v)
         strip_provenance(legacy)
         legacy['vars'].pop('inner_tabs_enabled');legacy['vars'].pop('inner_tab_count');legacy['vars'].pop('outer_safe_strategy')
+        legacy.pop('tool_distance_warning_enabled')
         legacy_path=Path(tmp)/'legacy.cfrpcam'
         legacy_path.write_text(json.dumps(legacy),encoding='utf-8');legacy_bytes=legacy_path.read_bytes()
         with mock.patch.object(cam.filedialog,'askopenfilename',return_value=str(legacy_path)):
             assert app.open_job()
         assert legacy_path.read_bytes()==legacy_bytes
         assert not app.vars['inner_tabs_enabled'].get() and app.vars['inner_tab_count'].get()==2
+        assert app.vars['tool_distance_warning_enabled'].get()
         assert any(c.tabs==[10.0,20.0] for c in app.contours)
         assert all(not c.tabs_auto for c in app.contours)
         invalid=copy.deepcopy(legacy);invalid['state']['contours'][0]['unexpected_field']=1
@@ -80,6 +82,12 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert bool(app.gcode)==accepted,(accepted,error.call_args_list)
                 assert not error.called,error.call_args_list
                 if accepted:assert "TOOL DISTANCE LIMIT OVERRIDE" in app.gcode
+        app.vars['tool_distance_warning_enabled'].set(False)
+        for distance in (8.5,18.043):
+            with mock.patch.object(cam,'machining_report',return_value=(distance,35.)),mock.patch.object(cam.messagebox,'askyesno') as consent,mock.patch.object(cam.messagebox,'askokcancel') as check,mock.patch.object(cam.messagebox,'showerror') as error:
+                app.gcode='';app.make_gcode()
+                assert app.gcode and "TOOL DISTANCE LIMIT OVERRIDE" not in app.gcode
+                assert not consent.called and not check.called and not error.called
 
         # The toolbar command must keep the old job intact on either cancel path.
         button=next(w for w in app.job_label.master.winfo_children() if w.cget("text")=="New Job")

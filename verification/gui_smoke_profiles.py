@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
                 assert result["codes"]==payload["codes"]
                 assert result["vars"]["inner_tabs_enabled"] is False
                 assert result["vars"]["inner_tab_count"]==2
+                assert result["vars"]["tool_distance_warning_enabled"] is True
             assert (root/"profiles.json").read_bytes()==old_bytes
             app.geometry("980x700");app.update()
             for widget in app.profile_combos["machine"][0].master.winfo_children():
@@ -82,8 +83,13 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
             app.vars["stock"].set(2);app.vars["feed"].set(600);app.vars["rpm"].set(22000)
             app.vars["safe_z_auto"].set(False);app.vars["safe_z"].set(15)
             app.vars["finish_scope"].set("Outer only")
+            app.vars["tool_distance_warning_enabled"].set(False)
             save_as(app,"setup","2T carbon")
             thin=app.capture_profile("setup")
+            library=json.loads((root/"profiles.json").read_text(encoding="utf-8"))
+            assert library["distance_warning_disabled_setups"]==["2T carbon"]
+            assert "tool_distance_warning_enabled" not in library["setup"]["2T carbon"]["vars"]
+            app.load_profiles()
             app.example()
             app.vars["sheet_w"].set(477);app.vars["sheet_h"].set(477)
             geometry=copy.deepcopy(app._history_state())
@@ -135,6 +141,8 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
             with mock.patch.object(cam.filedialog,"asksaveasfilename",return_value=str(job)):
                 assert app.save_job()
             saved=app.job_snapshot()
+            assert json.loads(saved)["tool_distance_warning_enabled"] is False
+            assert "tool_distance_warning_enabled" not in json.loads(saved)["vars"]
             app.vars["feed"].set(650);assert app.save_profile("setup")
             select(app,"machine","기존 기계")
             with mock.patch.object(app,"confirm_job_replace",return_value=True):assert app.load_job_file(str(job))
@@ -161,7 +169,9 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
             with mock.patch.object(app,"executable_dir",return_value=str(portable.parent)),mock.patch.object(app,"appdata_settings_path",return_value=str(fallback.parent/"settings.json")),mock.patch.object(app,"write_settings_file",side_effect=reject_portable):
                 app.write_profiles()
                 assert Path(app.profile_file_path())==fallback
-                assert json.loads(fallback.read_text(encoding="utf-8"))["setup"]==app.profiles["setup"]
+                assert json.loads(fallback.read_text(encoding="utf-8"))["distance_warning_disabled_setups"]==["Thin plate"]
+                app.load_profiles()
+                assert app.profiles==expected_profiles
             with mock.patch.object(cam.messagebox,"askyesno",return_value=True):assert app.delete_profile("setup")
             assert "Thin plate" not in app.profiles["setup"] and app.vars["feed"].get()==650
 

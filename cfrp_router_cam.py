@@ -73,7 +73,8 @@ PROFILE_VAR_KEYS = {
               "tab_flat", "tab_remain", "tab_ramp", "tab_shape", "z_origin", "climb", "full_depth",
               "rapid_optimize", "depth_first_order", "outer_order_mode", "outer_safe_strategy", "m8_enabled", "wall_finish",
               "onion_skin_enabled", "onion_split", "onion_split_percent", "finish_scope", "onion_skin",
-              "finish_allowance", "finish_feed_pct", "tool_change_enabled", "tool_change_limit_m"),
+              "finish_allowance", "finish_feed_pct", "tool_change_enabled", "tool_change_limit_m",
+              "tool_distance_warning_enabled"),
 }
 PROFILE_CODE_ATTRS = ("start_text", "end_text", "onion_start_text", "onion_end_text")
 SETTINGS_APPDATA_DIR = "CFRP_Router_CAM"
@@ -124,6 +125,7 @@ _UI_EN_EXACT = {
     "급속 XYZ 3,000mm/min + 이동 시간 10% 여유\n고정 대기 포함 · 교체/프로빙·기계이동 별도\n화면·파일명은 분 단위 올림 · 실제 완료시간 보장은 아님": "XYZ rapid: 3,000mm/min + 10% motion-time margin\nFixed dwell included; tool change/probing/machine travel extra\nDisplay/filenames round up to minutes; completion time is not guaranteed",
     "중간 공구 교체": "Mid-job tool replacement",
     "가공거리 균등 분할 교체 사용": "Balance cutting distance between tools",
+    "예상 절삭거리 경고 및 생성 확인": "Warn and confirm based on estimated cutting distance",
     "공구당 최대 가공거리 (m)": "Maximum cutting distance per tool (m)",
     "중간 교체 매크로": "Replacement macro",
     "프로빙 후 복귀 높이 (기계 Z)": "Return height after probing (machine Z)",
@@ -6496,6 +6498,8 @@ class App(tk.Tk):
                   "매크로: 교체 대기/재프로빙, XY 원점 유지, 실패 시 NC 정지 필수\n"
                   "기본 M881은 BOTTOM 기준 · 교체/프로브 동작은 3D에서 재현하지 않음\n"
                   "예상 시간에는 교체 대기/프로빙 시간이 포함되지 않음",justify="left",wraplength=400).grid(row=5,columnspan=2,sticky="w",pady=5)
+        ttk.Checkbutton(change_box,text="예상 절삭거리 경고 및 생성 확인",
+                        variable=self.var("tool_distance_warning_enabled",True,tk.BooleanVar)).grid(row=6,columnspan=2,sticky="w")
         shortcut_text=("T Manual tab · S Start point · Esc Cancel pick · Home Fit view\n"
                        "Canvas selection: Arrows 1mm / Shift 0.1mm · Del Delete · Ctrl+C/V Copy/Paste\n"
                        "Manual placement: R Rotate 90° · F Flip left/right · Ctrl+click Multi-select\n"
@@ -6710,7 +6714,8 @@ class App(tk.Tk):
                         "finish_allowance","finish_feed_pct","tab_shape","auto_trim",
                         "machine_home_enabled","machine_park_x","machine_park_y","machine_park_z",
                         "start_code","end_code","onion_split","onion_split_percent","onion_start_code","onion_end_code",
-                        "tool_change_enabled","tool_change_limit_m","tool_change_macro","tool_change_return_z","tool_change_dwell")
+                        "tool_change_enabled","tool_change_limit_m","tool_change_macro","tool_change_return_z","tool_change_dwell",
+                        "tool_distance_warning_enabled")
         contour_key=tuple((tuple((round(x,7),round(y,7)) for x,y in c.points),c.closed,c.role,
                            tuple(round(s,7) for s in c.tabs),c.layer,c.target_depth,c.tabs_enabled,c.tabs_auto,
                            c.tabs_cleared,c.enabled,c.safety_excluded,round(c.start_s,7),c.cut_order,c.outer_cut_order,c.operation,repr(c.pocket_holes),repr(c.pocket_stock))
@@ -6750,6 +6755,7 @@ class App(tk.Tk):
             payload["vars"].setdefault("inner_tabs_enabled",False)
             payload["vars"].setdefault("inner_tab_count",2)
             payload["vars"].setdefault("outer_safe_strategy",True)
+            payload["vars"].setdefault("tool_distance_warning_enabled",True)
         if (not isinstance(payload,dict) or set(payload)!={"vars","codes"} or
                 not isinstance(payload["vars"],dict) or set(payload["vars"])!=set(PROFILE_VAR_KEYS[kind]) or
                 not isinstance(payload["codes"],dict) or set(payload["codes"])!=(set(PROFILE_CODE_ATTRS) if kind=="machine" else set())):
@@ -6783,7 +6789,11 @@ class App(tk.Tk):
     def write_profiles(self):
         if self._profiles_load_error:raise ValueError(self._profiles_load_error)
         path=self.profile_file_path()
-        data={"format":"CFRP_CAM_PROFILES","schema":1,**self.profiles}
+        data={"format":"CFRP_CAM_PROFILES","schema":1,**copy.deepcopy(self.profiles)}
+        # Older builds validate the variable keys of each profile strictly.
+        disabled=[name for name,entry in data["setup"].items()
+                  if not entry["vars"].pop("tool_distance_warning_enabled",True)]
+        if disabled:data["distance_warning_disabled_setups"]=disabled
         try:self.write_settings_file(path,data)
         except OSError:
             # Never leave a stale, existing portable library shadowing a new fallback.
@@ -6796,6 +6806,7 @@ class App(tk.Tk):
             with open(self.profile_file_path(),encoding="utf-8") as f:data=json.load(f)
             if not isinstance(data,dict) or data.get("format")!="CFRP_CAM_PROFILES" or data.get("schema")!=1:
                 raise ValueError("지원하지 않는 프로파일 파일 형식입니다.")
+            disabled=decode_job_value(data.get("distance_warning_disabled_setups",[]),List[str])
             decoded={}
             for kind in self.profiles:
                 entries=data[kind]
@@ -6804,7 +6815,9 @@ class App(tk.Tk):
                 for name,payload in entries.items():
                     clean=self.profile_name(name)
                     if clean!=name or name.casefold() in seen:raise ValueError("프로파일 이름이 중복되거나 올바르지 않습니다.")
-                    decoded[kind][name]=self.validate_profile(kind,payload);seen.add(name.casefold())
+                    profile=self.validate_profile(kind,payload)
+                    if kind=="setup":profile["vars"]["tool_distance_warning_enabled"]=name not in disabled
+                    decoded[kind][name]=profile;seen.add(name.casefold())
             self.profiles=decoded
         except FileNotFoundError:
             try:
@@ -7070,8 +7083,10 @@ class App(tk.Tk):
         state["contours"]=[asdict(c) for c in state["contours"]]
         state["part_objects"]=[asdict(p) for p in state["part_objects"]]
         state["nest_source"]=None if state["nest_source"] is None else [asdict(c) for c in state["nest_source"]]
+        values={k:v.get() for k,v in self.vars.items()}
+        distance_warning=values.pop("tool_distance_warning_enabled")
         return {"format":"CFRP_CAM_JOB","schema":1,"app_version":APP_VERSION,"state":state,
-                "vars":{k:v.get() for k,v in self.vars.items()},
+                "vars":values, "tool_distance_warning_enabled":distance_warning,
                 "codes":{attr:getattr(self,attr).get("1.0","end-1c") for attr in
                          ("start_text","end_text","onion_start_text","onion_end_text")}}
 
@@ -7197,7 +7212,8 @@ class App(tk.Tk):
         data["vars"].setdefault("inner_tab_count",2)
         data["vars"].setdefault("outer_safe_strategy",True)
         outer_order_mode(data["vars"]["outer_order_mode"])
-        if set(data["vars"])!=set(self.vars):raise ValueError("작업 설정 항목이 현재 버전과 맞지 않습니다.")
+        if set(data["vars"])!=(self.vars.keys()-{"tool_distance_warning_enabled"}):raise ValueError("작업 설정 항목이 현재 버전과 맞지 않습니다.")
+        decode_job_value(data.get("tool_distance_warning_enabled",True),bool)
         for k,v in data["vars"].items():
             var=self.vars[k]
             kind=bool if isinstance(var,tk.BooleanVar) else int if isinstance(var,tk.IntVar) else float if isinstance(var,tk.DoubleVar) else str
@@ -7208,6 +7224,7 @@ class App(tk.Tk):
 
     def apply_job_values(self,data):
         for k,v in data["vars"].items():self.vars[k].set(localized_enum_value(v) if k in ("xy_origin","finish_scope","outer_order_mode") else v)
+        self.vars["tool_distance_warning_enabled"].set(data.get("tool_distance_warning_enabled",True))
         for attr,text in data["codes"].items():
             widget=getattr(self,attr);widget.configure(state="normal");widget.delete("1.0","end");widget.insert("1.0",text)
         self.sync_onion_split()
@@ -9260,7 +9277,8 @@ class App(tk.Tk):
                     distance_jobs.extend((f"{label} TOOL {i}",load) for i,load in enumerate(loads,1))
                     warnings.append(f"{label}: 공구 {len(loads)}개 / 중간 교체 {len(cuts)}회 / 거리(m) "+", ".join(f"{v:.3f}" for v in loads))
                 else:distance_jobs.append((label,report[0]))
-            distance_blocks,distance_warnings=machining_distance_guard(distance_jobs)
+            distance_blocks,distance_warnings=(
+                machining_distance_guard(distance_jobs) if cfg["tool_distance_warning_enabled"] else ([],[]))
             if distance_blocks:
                 progress.close();progress=None
                 if not messagebox.askyesno(
