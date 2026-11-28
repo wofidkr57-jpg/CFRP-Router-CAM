@@ -98,6 +98,7 @@ jobs:
           python verification/gui_smoke_job_file.py
           if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
           python verification/gui_smoke_profiles.py
+          if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
           python verification/gui_smoke_manual_settings.py
           if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
           python verification/gui_smoke_tool_replacement.py
@@ -190,7 +191,7 @@ jobs:
             version = $version
             download_url = "https://github.com/${{ github.repository }}/releases/download/v${version}/CFRP_Router_CAM.exe"
             sha256 = $hash
-            message = "윤곽 클릭 시 오른쪽 목록 이동, 관통 개구부 안쪽 부품 우선 가공을 적용했습니다."
+            message = "새 작업 버튼, 램프 0mm 탭의 수직 Z 이동, 셋업별 예상 절삭거리 알림 설정을 적용했습니다."
           }
           $manifest | ConvertTo-Json | Set-Content latest.json -Encoding utf8
 
