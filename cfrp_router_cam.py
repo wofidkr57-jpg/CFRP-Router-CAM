@@ -99,6 +99,8 @@ CURRENT_LANGUAGE = "ko"
 SUPPORTED_LANGUAGES = ("ko", "en")
 
 _UI_EN_EXACT = {
+    "새 작업": "New Job",
+    "새 작업 · DXF 또는 STEP을 열어 주세요.": "New job. Open a DXF or STEP file.",
     "시작 기본값": "Startup Defaults",
     "현재 설정 저장": "Save Current Settings",
     "저장한 설정으로 다음 실행을 시작합니다. 종료 시 자동 저장하지 않습니다.": "Next launch uses saved settings. Closing does not save changes automatically.",
@@ -5995,6 +5997,7 @@ class App(tk.Tk):
         self.var("show_grid",True,tk.BooleanVar)
         ttk.Checkbutton(top,text="그리드",variable=self.vars["show_grid"],command=self.redraw).pack(side="left",padx=3)
         jobs=ttk.Frame(self,padding=(6,0,6,4));jobs.pack(fill="x")
+        ttk.Button(jobs,text="새 작업",command=self.new_job).pack(side="left",padx=(0,4))
         ttk.Button(jobs,text="작업 열기",command=self.open_job).pack(side="left")
         ttk.Button(jobs,text="작업 저장",command=self.save_job).pack(side="left",padx=4)
         ttk.Button(jobs,text="작업 다른 이름 저장",command=lambda:self.save_job(save_as=True)).pack(side="left")
@@ -7127,7 +7130,7 @@ class App(tk.Tk):
         return True
 
     def confirm_job_replace(self):
-        if not self.contours:return True
+        if not self.contours and not self.part_objects:return True
         try:changed=self.job_snapshot()!=self.saved_job_snapshot
         except (ValueError,TypeError,tk.TclError):changed=True
         if not changed:return True
@@ -7190,22 +7193,7 @@ class App(tk.Tk):
             self.apply_job_values(data);self._restore_history_state(state);self.config()
         except (ValueError,TypeError,tk.TclError) as exc:
             self.apply_job_values(previous);self._restore_history_state(previous_state);messagebox.showerror("작업 열기 실패",str(exc));return False
-        self.manual_array_mode=False;self.manual_array_drag=None;self.manual_array_selected=None
-        self.manual_array_btn.configure(text="수동 어레이 편집 (드래그 / R 회전)")
-        self.canvas_selection_drag=None;self.selected=None;self.selected_contours=[];self.view_only=None
-        # Reset point-picking without its Escape handler's intermediate redraw.
-        self.manual_mode=self.start_mode=self.origin_mode=self.join_mode=self.measure_mode=False
-        self.join_first=None;self.measure_start=None;self.measurement=None
-        for button,label in ((self.manual_btn,"수동 탭 추가: OFF"),(self.start_btn,"절삭 시작점 선택: OFF"),
-                             (self.origin_btn,"DXF XY 원점 선택: OFF"),(self.join_btn,"두 라인 선택 연결: OFF"),
-                             (self.measure_btn,"거리 측정: OFF")):
-            button.configure(text=label)
-        self.undo_stack.clear();self.redo_stack.clear();self.preview_cache.clear();self.collision_cache_key=None
-        self.preview_order_cache_key=None;self.tree_sort_col=None;self.order_drag=None
-        self.gcode="";self.gcode_parts=[];self.gcode_signature=None;self.instance_clipboard=[]
-        self.clear_order_drop()
-        self.text.delete("1.0","end");self.selection_label.set("선택 없음")
-        self.view_initialized=False;self.refresh_object_tree();self.redraw();self.canvas.focus_set()
+        self.reset_job_workspace()
         self.match_current_profiles()
         if recovered:
             metadata=data.get("autosave")
@@ -7219,6 +7207,54 @@ class App(tk.Tk):
             self.job_path=os.path.abspath(path);self.saved_job_snapshot=self.job_snapshot()
             self.job_label.configure(text=f"작업 파일: {os.path.basename(path)}")
             self.status.set("작업 불러오기 완료 · G-code는 현재 설정으로 다시 생성하세요.")
+        return True
+
+    def reset_job_workspace(self):
+        """Clear selection, editing modes and generated output after switching jobs."""
+        self.manual_array_mode=False;self.manual_array_drag=None;self.manual_array_selected=None
+        self.manual_array_btn.configure(text="수동 어레이 편집 (드래그 / R 회전)")
+        self.canvas_selection_drag=None;self.selected=None;self.selected_contours=[];self.view_only=None
+        # Reset point-picking without its Escape handler's intermediate redraw.
+        self.manual_mode=self.start_mode=self.origin_mode=self.join_mode=self.measure_mode=False
+        self.join_first=None;self.measure_start=None;self.measurement=None
+        for button,label in ((self.manual_btn,"수동 탭 추가: OFF"),(self.start_btn,"절삭 시작점 선택: OFF"),
+                             (self.origin_btn,"DXF XY 원점 선택: OFF"),(self.join_btn,"두 라인 선택 연결: OFF"),
+                             (self.measure_btn,"거리 측정: OFF")):
+            button.configure(text=label)
+        self.undo_stack.clear();self.redo_stack.clear();self.preview_cache.clear();self.collision_cache_key=None
+        self.preview_order_cache_key=None;self.tree_sort_col=None;self.order_drag=None
+        self.gcode="";self.gcode_parts=[];self.gcode_signature=None;self.instance_clipboard=[]
+        self.gcode_part_minutes=[];self.gcode_job_minutes=0.0
+        self.collision_cache.clear();self.support_risk_ids=set()
+        self.clear_order_drop()
+        self.text.delete("1.0","end");self.selection_label.set("선택 없음")
+        self.view_initialized=False;self.refresh_object_tree();self.redraw();self.canvas.focus_set()
+
+    def new_job(self):
+        if not self.confirm_job_replace():
+            return False
+
+        self.clear_autosave()
+        self.autosave_path=""
+        self.job_path=""
+        self.saved_job_snapshot=None
+        self.filename=""
+        self.contours=[]
+        self.part_objects=[]
+        self.next_object_id=1
+        self.nest_source=None
+        self.nest_active=False
+        self.sheet_size=None
+        self.step_matrix=None
+        self.pending_imports.clear()
+        # A picked point belongs to the old geometry. Keep other origin modes.
+        if self.vars["xy_origin"].get() in ("선택점","Selected point"):
+            self.vars["xy_origin"].set(localized_enum_value("좌하단"))
+        self.object_qty.set(1)
+        self.object_offset.set("")
+        self.reset_job_workspace()
+        self.job_label.configure(text="작업 파일: 저장 안 됨")
+        self.status.set("새 작업 · DXF 또는 STEP을 열어 주세요.")
         return True
 
     def open_job(self,event=None):

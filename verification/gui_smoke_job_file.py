@@ -80,5 +80,40 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert bool(app.gcode)==accepted,(accepted,error.call_args_list)
                 assert not error.called,error.call_args_list
                 if accepted:assert "TOOL DISTANCE LIMIT OVERRIDE" in app.gcode
+
+        # The toolbar command must keep the old job intact on either cancel path.
+        button=next(w for w in app.job_label.master.winfo_children() if w.cget("text")=="New Job")
+        app.vars["xy_origin"].set("Selected point")
+        app.vars["feed"].set(650.)
+        app.push_undo("new-job test")
+        before=app.job_document()
+        before_code=app.gcode
+        profiles=copy.deepcopy(app.profiles)
+        app.job_path=""
+        assert app.autosave_job()
+        autosave=Path(app.autosave_path)
+        assert autosave.is_file()
+        with mock.patch.object(cam.messagebox,"askyesnocancel",return_value=None):
+            button.invoke()
+        assert app.job_document()==before and app.gcode==before_code and autosave.exists()
+        with mock.patch.object(cam.messagebox,"askyesnocancel",return_value=True), \
+             mock.patch.object(cam.filedialog,"asksaveasfilename",return_value=""):
+            button.invoke()
+        assert app.job_document()==before and app.gcode==before_code and autosave.exists()
+
+        saved=Path(tmp)/"before-new-job.cfrpcam"
+        with mock.patch.object(cam.messagebox,"askyesnocancel",return_value=True), \
+             mock.patch.object(cam.filedialog,"asksaveasfilename",return_value=str(saved)):
+            button.invoke()
+        assert json.loads(saved.read_text(encoding="utf-8"))==json.loads(json.dumps(before))
+        assert not autosave.exists() and not app.autosave_path
+        assert not app.job_path and app.saved_job_snapshot is None
+        assert not app.contours and not app.part_objects and not app.order_tree.get_children()
+        assert not app.gcode and not app.gcode_parts and app.gcode_signature is None
+        assert not app.undo_stack and not app.redo_stack and app.next_object_id==1
+        assert not app.nest_active and app.sheet_size is None
+        assert app.profiles==profiles and app.vars["feed"].get()==650.
+        assert app.start_text.get("1.0","end-1c")==before["codes"]["start_text"]
+        assert app.vars["xy_origin"].get()=="Lower-left"
     finally:app.update();app.destroy()
 print('JOB_FILE_GUI_OK')
