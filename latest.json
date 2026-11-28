@@ -1,6 +1,6 @@
 {
-  "version": "1.50",
-  "download_url": "https://github.com/wofidkr57-jpg/CFRP-Router-CAM/releases/download/v1.50/CFRP_Router_CAM.exe",
-  "sha256": "1809447f9fa2b34c94812cc32227fbdf41ba2521b2022080dab404b2c21c22b7",
-  "message": "수동 시작점은 유지하고 자동 시작점은 탭 램프 5mm 전을 우선합니다. 간섭 시 10mm 전 또는 기존 바깥면 후보를 사용합니다."
+  "version": "1.51",
+  "download_url": "https://github.com/wofidkr57-jpg/CFRP-Router-CAM/releases/download/v1.51/CFRP_Router_CAM.exe",
+  "sha256": "b64690e8542f7dfca40dacdb278113aa86b948380f85d36cea7db28e25468b0d",
+  "message": "윤곽 클릭 시 오른쪽 목록 이동, 관통 개구부 안쪽 부품 우선 가공을 적용했습니다."
 }
