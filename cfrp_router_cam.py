@@ -1879,7 +1879,7 @@ def fitted_arc(points:Sequence[Point],tolerance:float):
 
 
 def cut_xyz_lines(points:Sequence[Point3],feed:float,tolerance:float,
-                  arc_fit:bool=False) -> List[str]:
+                  arc_fit:bool=False,vertical_feed:Optional[float]=None) -> List[str]:
     """Simplify only constant-Z runs; retain every tab/ramp transition."""
     pts=list(points);out=[];i=0
     while i<len(pts)-1:
@@ -1908,7 +1908,11 @@ def cut_xyz_lines(points:Sequence[Point3],feed:float,tolerance:float,
             else:
                 out.extend(f"G1 X{fmt(x)} Y{fmt(y)} Z{fmt(pts[i][2])} F{fmt(feed)}" for x,y in xy[1:])
         else:
-            p=pts[j];out.append(f"G1 X{fmt(p[0])} Y{fmt(p[1])} Z{fmt(p[2])} F{fmt(feed)}")
+            p=pts[j]
+            if vertical_feed is not None and p[:2]==pts[i][:2]:
+                out.append(f"G1 Z{fmt(p[2])} F{fmt(vertical_feed)}")
+            else:
+                out.append(f"G1 X{fmt(p[0])} Y{fmt(p[1])} Z{fmt(p[2])} F{fmt(feed)}")
         i=j
     return out
 
@@ -3185,6 +3189,25 @@ def toolpath_with_events(pts: Sequence[Point], tabs: Sequence[float], flat: floa
     return [(point_at(pts, s, True)[0], s) for s in values]
 
 
+def flat_tab_points(events: Sequence[Tuple[Point,float]], tabs: Sequence[float],
+                    width: float, cut_z: float, tab_z: float, start_z: float) -> List[Point3]:
+    """Give each interval a constant depth, with coincident XY at each Z step."""
+    total=events[-1][1]
+    xyz=[(*events[0][0],start_z)]
+    for (_,s0),(end,s1) in zip(events,events[1:]):
+        if s1-s0<=EPS:
+            continue
+        z=z_for_distance((s0+s1)/2,total,tabs,cut_z,tab_z,width,0.0)
+        if abs(z-xyz[-1][2])>EPS:
+            xyz.append((*xyz[-1][:2],z))
+        xyz.append((*end,z))
+    # If the path starts exactly at a tab edge, use the same depth for
+    # lead-out as lead-in. The adjacent intervals may be at different depths.
+    if abs(xyz[-1][2]-start_z)>EPS:
+        xyz.append((*xyz[-1][:2],start_z))
+    return xyz
+
+
 def wall_finish_for(c:Contour,target:float,stock:float,cfg:dict)->bool:
     if c.operation=="pocket" or not (cfg.get("wall_finish") and c.closed):return False
     scope=cfg.get("finish_scope","전체")
@@ -3934,13 +3957,11 @@ def generate_gcode(contours: List[Contour], cfg: dict,
         for pi,depth in enumerate(depths,1):
             active_tabs=list(tab_distances) if pi==len(depths) else []
             tab_flat=0.0 if cfg.get("tab_shape")=="Triangle" else cfg["tab_flat"]
+            tab_ramp=cfg["tab_ramp"]
+            tab_z=machine_z(stock-cfg["tab_remain"])
             total=path_length(shifted,True) if c.closed else 0.0
-            # A user-selected/optimized route can start inside a tab.  Plunging
-            # directly to full depth there would drill through the material the
-            # tab is supposed to retain, so begin at the tab profile's Z.
-            start_z=(z_for_distance(0.0,total,active_tabs,depth,
-                                     machine_z(stock-cfg["tab_remain"]),tab_flat,cfg["tab_ramp"])
-                     if c.closed else depth)
+            # A start inside or on the edge of a tab must lead in at tab Z.
+            start_z=z_for_distance(0.0,total,active_tabs,depth,tab_z,tab_flat,tab_ramp) if c.closed else depth
             continuous=c.closed and pi>1
             if not continuous:dst.append(f"G0 Z{fmt(approach_machine_z)}")
             else:dst.append("(Closed profile: continue next depth at contour start)")
@@ -3950,13 +3971,16 @@ def generate_gcode(contours: List[Contour], cfg: dict,
                 dst.append(f"{code} X{fmt(p0[0])} Y{fmt(p0[1])} I{fmt(center[0]-lead[0])} J{fmt(center[1]-lead[1])} F{fmt(feed)}")
             elif not continuous and lead!=p0:dst.append(f"G1 X{fmt(p0[0])} Y{fmt(p0[1])} F{fmt(feed)}")
             if c.closed:
-                events=toolpath_with_events(shifted,active_tabs,tab_flat,cfg["tab_ramp"])
-                xyz=[(p0[0],p0[1],start_z)]
-                for p,s in events[1:]:
-                    z=z_for_distance(s%total if total else 0,total,active_tabs,depth,
-                                     machine_z(stock-cfg["tab_remain"]),tab_flat,cfg["tab_ramp"])
-                    xyz.append((p[0],p[1],z))
-                dst.extend(cut_xyz_lines(xyz,feed,tolerance,arc_fit))
+                events=toolpath_with_events(shifted,active_tabs,tab_flat,tab_ramp)
+                if active_tabs and tab_ramp<=EPS and tab_flat>EPS:
+                    xyz=flat_tab_points(events,active_tabs,tab_flat,depth,tab_z,start_z)
+                    dst.extend(cut_xyz_lines(xyz,feed,tolerance,arc_fit,vertical_feed=cfg["plunge"]))
+                else:
+                    xyz=[(*p0,start_z)]
+                    for p,s in events[1:]:
+                        z=z_for_distance(s%total if total else 0,total,active_tabs,depth,tab_z,tab_flat,tab_ramp)
+                        xyz.append((*p,z))
+                    dst.extend(cut_xyz_lines(xyz,feed,tolerance,arc_fit))
             else:dst.extend(cut_xyz_lines([(x,y,start_z) for x,y in shifted],feed,tolerance,arc_fit))
             if pi!=len(depths) and not c.closed:dst.extend((f"G0 Z{fmt(safe_machine_z)}",f"G0 X{fmt(lead[0])} Y{fmt(lead[1])}"))
         if c.closed and (cfg["lead"]>0 or (cfg.get("outer_safe_strategy") and c.role=="outer")):
@@ -5463,25 +5487,32 @@ class Toolpath3D(tk.Toplevel):
             return math.hypot(move.end[0]-move.start[0],move.end[1]-move.start[1])
         def connected(a:Move3D,b:Move3D)->bool:
             return math.sqrt(sum((a.end[k]-b.start[k])**2 for k in range(3)))<=.02
+        top=stock if self.cfg.get("z_origin")=="Bottom" else 0.0
+        tab_z=top-stock+float(self.cfg.get("tab_remain",0.0))
+        tab_run_limit=float(self.cfg.get("tab_flat",0.0))+math.pi*float(self.cfg.get("lead",0.0))+.05
         for index,move in enumerate(self.moves):
-            if move.rapid or xy_length(move)<EPS or abs(move.start[2]-move.end[2])<=.01:continue
+            if move.rapid or abs(move.start[2]-move.end[2])<=.01:continue
             shallow_z=max(move.start[2],move.end[2])
-            top=stock if self.cfg.get("z_origin")=="Bottom" else 0.0
-            shallow_depth=max(0.0,min(stock,top-shallow_z))
-            if shallow_depth>=stock-EPS:continue
-            marked.add(index)
-            # A crest is often split at every original DXF/STEP vertex.  Walk
-            # the whole connected constant-Z run on both sides of the ramp;
-            # checking only one neighbour leaves black gaps in curved tabs.
+            if shallow_z<=top-stock+EPS:continue
+            vertical=xy_length(move)<EPS
+            if vertical and (abs(shallow_z-tab_z)>.02 or min(move.start[2],move.end[2])>top-stock+EPS):
+                continue
+            if not vertical:marked.add(index)
+            # The crest can span several original vertices or fitted arc segments.
             for step in (-1,1):
-                adjacent=index+step;previous=move
+                adjacent=index+step;previous=move;crest=[];crest_length=0.0
                 while 0<=adjacent<len(self.moves):
                     other=self.moves[adjacent]
-                    if other.rapid or xy_length(other)<EPS or abs(other.start[2]-other.end[2])>.01:break
+                    length=xy_length(other)
+                    if other.rapid or length<EPS or abs(other.start[2]-other.end[2])>.01:break
                     if abs(other.start[2]-shallow_z)>.02:break
                     is_connected=connected(other,previous) if step<0 else connected(previous,other)
                     if not is_connected:break
-                    marked.add(adjacent);previous=other;adjacent+=step
+                    crest.append(adjacent);crest_length+=length;previous=other;adjacent+=step
+                    if vertical and crest_length>tab_run_limit:break
+                if crest and (not vertical or crest_length<=tab_run_limit):
+                    marked.add(index)
+                    marked.update(crest)
         return marked
 
     def tab_move_runs(self,limit:Optional[int]=None)->List[List[int]]:
