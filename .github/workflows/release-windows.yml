@@ -190,7 +190,7 @@ jobs:
             version = $version
             download_url = "https://github.com/${{ github.repository }}/releases/download/v${version}/CFRP_Router_CAM.exe"
             sha256 = $hash
-            message = "수동 시작점은 유지하고 자동 시작점은 탭 램프 5mm 전을 우선합니다. 간섭 시 10mm 전 또는 기존 바깥면 후보를 사용합니다."
+            message = "윤곽 클릭 시 오른쪽 목록 이동, 관통 개구부 안쪽 부품 우선 가공을 적용했습니다."
           }
           $manifest | ConvertTo-Json | Set-Content latest.json -Encoding utf8
 
