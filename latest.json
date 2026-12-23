@@ -1,6 +1,6 @@
 {
-  "version": "1.52",
-  "download_url": "https://github.com/wofidkr57-jpg/CFRP-Router-CAM/releases/download/v1.52/CFRP_Router_CAM.exe",
-  "sha256": "0d2d95960a3152b24de9842d4886acc13e7372777ccc1b77984767a0dd7a3790",
-  "message": "새 작업 버튼, 램프 0mm 탭의 수직 Z 이동, 셋업별 예상 절삭거리 알림 설정을 적용했습니다."
+  "version": "1.53",
+  "download_url": "https://github.com/wofidkr57-jpg/CFRP-Router-CAM/releases/download/v1.53/CFRP_Router_CAM.exe",
+  "sha256": "dbaf4dd92f873b168375c1bfd472a2906a573e360422f97c1d886dfa2aa98452",
+  "message": "STEP을 가져와도 가공 셋업의 Top/Bottom Z 원점을 유지합니다."
 }
