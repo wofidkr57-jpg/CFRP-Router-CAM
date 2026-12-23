@@ -175,6 +175,21 @@ with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,{"CFRP_CAM
             with mock.patch.object(cam.messagebox,"askyesno",return_value=True):assert app.delete_profile("setup")
             assert "Thin plate" not in app.profiles["setup"] and app.vars["feed"].get()==650
 
+            # The STEP face projects geometry without replacing the machining Z origin.
+            app.vars["extra"].set(0.3)
+            matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+            for origin, final_z in (("Bottom", "-0.3"), ("Top", "-2.3")):
+                app.vars["z_origin"].set(origin)
+                contours = [cam.Contour([(0, 0), (50, 0), (50, 30), (0, 30)], True, "STEP through")]
+                app.accept_step_contours(contours, str(root / "plate.step"), 1, matrix, 2.0, 0, 0)
+                cfg = app.config()
+                assert cfg["z_origin"] == origin
+                assert cfg["stock"] == 2.0
+                code = cam.generate_gcode(app.contours, cfg)
+                assert f"(Z_ORIGIN: {origin.upper()})" in code
+                assert f"(DEFAULT_FINAL_Z: {final_z})" in code
+                assert any(line.startswith("G1 ") and f"Z{final_z}" in line.split() for line in code.splitlines())
+
             # Malformed library never overwrites the original on startup or Save.
             app.update();app.destroy();(root/"profiles.json").write_text('{"broken":true}',encoding="utf-8")
             app=cam.App();app.update()

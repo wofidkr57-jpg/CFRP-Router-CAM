@@ -200,7 +200,7 @@ _UI_EN_EXACT = {
     "포켓 스텝오버 (%)": "Pocket stepover (%)",
     "포켓 패스 깊이 (mm)": "Pocket stepdown (mm)",
     "포켓 정삭 여유 (mm)": "Pocket finish stock (mm)",
-    "전체 바디 외곽과 홀을 가져왔습니다. Z0은 바디 최상단입니다.\n포켓 옵션을 켜면 단차 면이 추가됩니다. 경로와 깊이를 확인하세요.": "Imported body outline and holes. Z0 is the highest point of the body.\nWhen enabled, step floors are added as pockets. Inspect paths and depths.",
+    "전체 바디 외곽과 홀을 가져왔습니다. 깊이는 바디 윗면 기준이며, NC의 Z0은 가공 셋업을 따릅니다.\n포켓 옵션을 켜면 단차 면이 추가됩니다. 경로와 깊이를 확인하세요.": "Imported body outline and holes. Feature depths are measured from the body top. NC Z0 follows the machining setup.\nWhen enabled, step floors are added as pockets. Inspect paths and depths.",
     "패스 수": "Pass Count",
     "탭 개수/외곽": "Tabs per Outer Contour",
     "마이크로탭 길이 (mm)": "Microtab Length (mm)",
@@ -5002,7 +5002,7 @@ class StepSetupDialog(tk.Toplevel):
                   for p in self.model.component_vertices[k])
         self.model.matrix=mat_mul(mat_translate(0,0,-top_z),self.model.matrix)
         messagebox.showinfo("STEP 가져오기",
-                            "전체 바디 외곽과 홀을 가져왔습니다. Z0은 바디 최상단입니다.\n"
+                            "전체 바디 외곽과 홀을 가져왔습니다. 깊이는 바디 윗면 기준이며, NC의 Z0은 가공 셋업을 따릅니다.\n"
                             "포켓 옵션을 켜면 단차 면이 추가됩니다. 경로와 깊이를 확인하세요.",parent=self)
         self.on_cancel=None
         self.on_apply(contours,self.model.filename,self.selected_face+1,copy.deepcopy(self.model.matrix),stock,depths,added);self.destroy()
@@ -7796,7 +7796,7 @@ class App(tk.Tk):
             self.add_part_object(group,filename,stock,f"{base_name}_P{part_number}",layout_group)
         self.step_matrix=matrix
         self.vars["xy_origin"].set("선택점")
-        self.vars["z_origin"].set("Top")
+        # The STEP face defines feature depths below the model top. The machining setup defines NC Z0.
         self.status.set(f"{os.path.basename(filename)} | STEP 객체 {len(parts)}개 · 윤곽 {len(self.contours)}개 (깊이 {depth_count}, 카운터보어 추가홀 {added_count}) | 판두께 {stock:.3f} mm")
 
     def example(self):
