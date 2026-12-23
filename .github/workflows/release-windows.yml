@@ -191,7 +191,7 @@ jobs:
             version = $version
             download_url = "https://github.com/${{ github.repository }}/releases/download/v${version}/CFRP_Router_CAM.exe"
             sha256 = $hash
-            message = "새 작업 버튼, 램프 0mm 탭의 수직 Z 이동, 셋업별 예상 절삭거리 알림 설정을 적용했습니다."
+            message = "STEP을 가져와도 가공 셋업의 Top/Bottom Z 원점을 유지합니다."
           }
           $manifest | ConvertTo-Json | Set-Content latest.json -Encoding utf8
 
