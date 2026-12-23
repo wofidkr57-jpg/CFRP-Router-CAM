@@ -152,12 +152,24 @@ jobs:
           if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) {
             throw "Defender is unavailable; release is blocked until antivirus validation succeeds."
           }
-          Update-MpSignature
+          $platformDir = Join-Path $env:ProgramData 'Microsoft/Windows Defender/Platform'
+          $platformScanner = Get-ChildItem -LiteralPath $platformDir -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'MpCmdRun.exe') } |
+            Sort-Object Name -Descending | Select-Object -First 1
+          $scanner = if ($platformScanner) { Join-Path $platformScanner.FullName 'MpCmdRun.exe' } else {
+            Join-Path $env:ProgramFiles 'Windows Defender/MpCmdRun.exe'
+          }
+          try {
+            Update-MpSignature -ErrorAction Stop
+          } catch {
+            Write-Warning 'Defender signature update failed. Retrying through the Microsoft Malware Protection Center.'
+            & $scanner -SignatureUpdate -MMPC
+            if ($LASTEXITCODE -ne 0) { throw "Defender signature update failed (exit $LASTEXITCODE)." }
+          }
           $scanDir = 'C:/CAM_Defender_Validation'
           New-Item -ItemType Directory -Force $scanDir | Out-Null
           $scanFile = Join-Path $scanDir 'CFRP_Router_CAM.exe'
           Copy-Item dist/CFRP_Router_CAM.exe $scanFile
-          $scanner = Join-Path $env:ProgramFiles "Windows Defender/MpCmdRun.exe"
           $scanOutput = & $scanner -Scan -ScanType 3 -File $scanFile -DisableRemediation 2>&1
           $scanExit = $LASTEXITCODE
           $scanOutput | Write-Output
