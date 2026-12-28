@@ -99,6 +99,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
           python verification/gui_smoke_profiles.py
           if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
+          python verification/gui_smoke_step_compatibility.py
+          if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
           python verification/gui_smoke_manual_settings.py
           if ($LASTEXITCODE -ne 0) { throw "GUI validation failed." }
           python verification/gui_smoke_tool_replacement.py
@@ -203,7 +205,7 @@ jobs:
             version = $version
             download_url = "https://github.com/${{ github.repository }}/releases/download/v${version}/CFRP_Router_CAM.exe"
             sha256 = $hash
-            message = "STEP을 가져와도 가공 셋업의 Top/Bottom Z 원점을 유지합니다."
+            message = "STEP 불러오기 창에서 호환 모드를 수동으로 켤 수 있습니다."
           }
           $manifest | ConvertTo-Json | Set-Content latest.json -Encoding utf8
 

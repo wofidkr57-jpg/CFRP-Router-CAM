@@ -58,7 +58,7 @@ TOOL_WEAR_WARNING_DISTANCE_M = 8.0
 TOOL_WEAR_STOP_DISTANCE_M = 10.0
 TIME_ESTIMATE_RAPID_MM_MIN = 3000.0
 TIME_ESTIMATE_MARGIN = 0.10
-APP_VERSION = "1.53"
+APP_VERSION = "1.54"
 JOB_AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000
 SETTINGS_FILENAME = "settings.json"
 PROFILES_FILENAME = "profiles.json"
@@ -141,6 +141,9 @@ _UI_EN_EXACT = {
     "치수 보정: + 확대 / − 축소 · 지름/폭 기준 · 포켓 포함": "Size: + enlarge / - shrink; diameter/width; includes pockets",
     "3D 뷰어": "3D viewer",
     "기본 3D 뷰어 열기": "Open classic 3D viewer",
+    "호환 모드": "Compatibility mode",
+    "호환 뷰어 (CPU)": "Compatibility viewer (CPU)",
+    "호환 뷰어 · 가공면과 원점을 선택하세요.": "Compatibility viewer · Select the machining face and origin.",
     "3D 시뮬레이션은 프로그램 내부 GPU 창에서 엽니다.\nGPU 사용이 어려우면 기본 3D 뷰어를 사용하세요.": "3D simulation opens an internal GPU window.\nUse the classic 3D viewer if GPU is unavailable.",
     "촘촘한 배열 (실제 윤곽 / 180° 엇갈림)": "Contour nesting (180 degree interlocking)",
     "촘촘한 모드: 파츠별 외곽 여유 합산 · 빈칸은 공통 간격의 절반": "Contour mode: add part offsets; blank = half the common gap",
@@ -4561,6 +4564,7 @@ class OcctNativeStepView:
 
     def resize(self):self.present(False)
     def redraw(self):self.view.Redraw()
+    def close(self):self.view.Remove()
     def fit(self):self.present(True)
     def set_projection(self,azimuth,elevation):
         az=math.radians(azimuth);el=math.radians(elevation)
@@ -4622,6 +4626,9 @@ class StepSetupDialog(tk.Toplevel):
         if self.include_pockets is None:self.include_pockets=tk.BooleanVar(value=True)
         pocket_bar=ttk.Frame(self,padding=(6,0,6,4));pocket_bar.pack(fill="x")
         ttk.Checkbutton(pocket_bar,text="단차 면을 아일랜드 포켓으로 가져오기",variable=self.include_pockets).pack(side="left")
+        self.compatibility_button=ttk.Button(pocket_bar,text="호환 모드",command=self.use_compatibility_view,
+                                             state="normal" if self.native_pending else "disabled")
+        self.compatibility_button.pack(side="right")
         second=ttk.Frame(self,padding=(6,0,6,6));second.pack(fill="x")
         ttk.Label(second,text="Z 회전 °").pack(side="left")
         ttk.Entry(second,width=8,textvariable=self.rotation).pack(side="left",padx=3)
@@ -4635,18 +4642,41 @@ class StepSetupDialog(tk.Toplevel):
         ttk.Button(second,text="반대면",command=lambda:self.set_view(0,180)).pack(side="right")
         ttk.Button(second,text="Top",command=lambda:self.set_view(0,0)).pack(side="right",padx=3)
         ttk.Button(second,text="등각",command=lambda:self.set_view(-35,28)).pack(side="right")
-        ttk.Label(second,text="OCCT GPU 음영 + 외곽선",foreground="#dce7ef").pack(side="right",padx=(0,10))
+        self.viewer_label=ttk.Label(second,text="OCCT GPU 음영 + 외곽선" if self.native_pending else "호환 뷰어 (CPU)",
+                                    foreground="#dce7ef")
+        self.viewer_label.pack(side="right",padx=(0,10))
         self.status=DisplayStringVar(value="가공할 평면을 클릭한 뒤 ‘선택면 → +Z / Z0’을 누르세요.")
         ttk.Label(self,textvariable=self.status,padding=(8,3)).pack(fill="x")
-        self.canvas=tk.Canvas(self,bg="#11161c",highlightthickness=0);self.canvas.pack(fill="both",expand=True)
-        self.canvas.bind("<Configure>",self.canvas_configure);self.canvas.bind("<Motion>",self.hover_move);self.canvas.bind("<ButtonPress-1>",self.left_press)
-        self.canvas.bind("<B1-Motion>",self.left_move);self.canvas.bind("<ButtonRelease-1>",self.left_release)
-        self.canvas.bind("<ButtonPress-2>",self.pan_start);self.canvas.bind("<B2-Motion>",self.pan_move);self.canvas.bind("<ButtonRelease-2>",self.pan_end)
-        self.canvas.bind("<ButtonPress-3>",self.orbit_start);self.canvas.bind("<B3-Motion>",self.orbit_move);self.canvas.bind("<ButtonRelease-3>",self.orbit_end)
-        self.canvas.bind("<MouseWheel>",self.wheel)
+        self.viewport=ttk.Frame(self);self.viewport.pack(fill="both",expand=True)
+        self.canvas=self.create_step_canvas()
         foot=ttk.Frame(self,padding=7);foot.pack(fill="x")
         ttk.Label(foot,text="좌클릭: 단일 선택 · Ctrl+클릭: 면 추가/해제 · 좌/우 드래그: 회전 · 휠 버튼 드래그: 화면 이동 · 휠: 확대/축소").pack(side="left")
         self.protocol("WM_DELETE_WINDOW",self.cancel);self.transient(parent);self.grab_set();self.after_idle(self.init_native_view)
+
+    def create_step_canvas(self):
+        canvas=tk.Canvas(self.viewport,bg="#11161c",highlightthickness=0);canvas.pack(fill="both",expand=True)
+        canvas.bind("<Configure>",self.canvas_configure);canvas.bind("<Motion>",self.hover_move);canvas.bind("<ButtonPress-1>",self.left_press)
+        canvas.bind("<B1-Motion>",self.left_move);canvas.bind("<ButtonRelease-1>",self.left_release)
+        canvas.bind("<ButtonPress-2>",self.pan_start);canvas.bind("<B2-Motion>",self.pan_move);canvas.bind("<ButtonRelease-2>",self.pan_end)
+        canvas.bind("<ButtonPress-3>",self.orbit_start);canvas.bind("<B3-Motion>",self.orbit_move);canvas.bind("<ButtonRelease-3>",self.orbit_end)
+        canvas.bind("<MouseWheel>",self.wheel)
+        return canvas
+
+    def use_compatibility_view(self, message="호환 뷰어 · 가공면과 원점을 선택하세요."):
+        self.cancel_native_prime_jobs()
+        self.native_pending=False
+        native=self.native_view;self.native_view=None
+        if native is not None:
+            try:native.close()
+            except Exception:pass  # Replace the surface even if the OpenGL context cannot be removed cleanly.
+        self.drag=None
+        # Use a fresh Tk window so the CPU viewer never paints to the OpenGL surface.
+        self.canvas.destroy()
+        self.canvas=self.create_step_canvas()
+        self.viewer_label.configure(text="호환 뷰어 (CPU)")
+        self.compatibility_button.configure(state="disabled")
+        self.status.set(message)
+        self.queue_draw(True)
 
     def init_native_view(self):
         if not self.native_pending:
@@ -4656,18 +4686,15 @@ class StepSetupDialog(tk.Toplevel):
             self.native_view.set_selection_mode(self.mode.get())
             self.status.set("OCCT GPU 뷰어 · 좌클릭 단일 선택 / Ctrl+클릭 면 추가·해제")
         except Exception as exc:
-            self.native_error=f"{type(exc).__name__}: {exc}";self.native_view=None
-            self.status.set("GPU 뷰어 초기화 실패 · 호환 뷰어로 표시합니다: "+self.native_error)
-        finally:self.native_pending=False
-        if self.native_view:
-            # Present once after OCCT creation, once after Tk has committed the
-            # dialog geometry, and once after Windows has mapped the child.
-            # Only the first delayed pass changes the camera fit, so immediate
-            # user zoom/rotation is not reset by the later redraws.
-            for delay,fit in ((0,True),(70,False),(220,False)):
-                job=self.after(delay,lambda use_fit=fit:self.prime_native_view(use_fit))
-                self.native_prime_jobs.append(job)
-        else:self.queue_draw(True)
+            self.native_error=f"{type(exc).__name__}: {exc}"
+            self.use_compatibility_view("GPU 뷰어 초기화 실패 · 호환 뷰어로 표시합니다: "+self.native_error)
+            return
+        self.native_pending=False
+        # Let Tk map the child and commit its final size. Only the first
+        # delayed pass fits the camera so user interactions remain intact.
+        for delay,fit in ((0,True),(70,False),(220,False)):
+            job=self.after(delay,lambda use_fit=fit:self.prime_native_view(use_fit))
+            self.native_prime_jobs.append(job)
 
     def prime_native_view(self,fit=False):
         if not self.native_view or not self.winfo_exists():return
@@ -4688,11 +4715,14 @@ class StepSetupDialog(tk.Toplevel):
             try:self.native_view.hover(e.x,e.y)
             except Exception:pass
 
-    def cancel(self):
+    def cancel_native_prime_jobs(self):
         for job in self.native_prime_jobs:
             try:self.after_cancel(job)
             except tk.TclError:pass
         self.native_prime_jobs.clear()
+
+    def cancel(self):
+        self.cancel_native_prime_jobs()
         callback=self.on_cancel;self.on_cancel=None
         self.destroy()
         if callback:callback()
