@@ -1,6 +1,6 @@
 {
-  "version": "1.53",
-  "download_url": "https://github.com/wofidkr57-jpg/CFRP-Router-CAM/releases/download/v1.53/CFRP_Router_CAM.exe",
-  "sha256": "dbaf4dd92f873b168375c1bfd472a2906a573e360422f97c1d886dfa2aa98452",
-  "message": "STEP을 가져와도 가공 셋업의 Top/Bottom Z 원점을 유지합니다."
+  "version": "1.54",
+  "download_url": "https://github.com/wofidkr57-jpg/CFRP-Router-CAM/releases/download/v1.54/CFRP_Router_CAM.exe",
+  "sha256": "118f34c013d82fe827345ad0b3814b7076a8c066e078a4dd3c08ad520a4eeea7",
+  "message": "STEP 불러오기 창에서 호환 모드를 수동으로 켤 수 있습니다."
 }
